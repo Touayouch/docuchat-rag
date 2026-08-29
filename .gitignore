@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+data/uploads/*
+!data/uploads/.gitkeep
+data/index/*
+!data/index/.gitkeep
+
+*.tex
+*:Zone.Identifier
+
+.pytest_cache/
+*.egg-info/
+.DS_Store
