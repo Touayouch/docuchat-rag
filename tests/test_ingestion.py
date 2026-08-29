@@ -1,4 +1,4 @@
-import fitz
+import pymupdf
 import pytest
 
 from src.ingestion import DocumentLoader
@@ -6,7 +6,7 @@ from src.ingestion import DocumentLoader
 
 def make_pdf(tmp_path, text="Ceci est un texte de test suffisamment long pour ne pas etre ignore."):
     path = tmp_path / "sample.pdf"
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 50), text)
     doc.save(str(path))
@@ -25,7 +25,7 @@ def test_load_pdf(tmp_path):
 
 def test_load_pdf_skips_empty_pages(tmp_path):
     path = tmp_path / "empty.pdf"
-    doc = fitz.open()
+    doc = pymupdf.open()
     doc.new_page()
     doc.save(str(path))
     doc.close()

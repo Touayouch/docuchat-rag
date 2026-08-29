@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List
 
-import fitz
+import pymupdf
 from docx import Document
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class DocumentLoader:
 
     def _load_pdf(self, path: str) -> List[DocumentChunk]:
         try:
-            doc = fitz.open(path)
+            doc = pymupdf.open(path)
         except Exception as exc:
             raise RuntimeError(f"impossible de lire le pdf {path}") from exc
 
