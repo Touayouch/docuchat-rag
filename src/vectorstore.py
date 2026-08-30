@@ -5,7 +5,9 @@ from typing import List
 
 import faiss
 import numpy as np
+from tqdm import tqdm
 
+from src.config import EMBEDDING_BATCH_SIZE
 from src.embeddings import EmbeddingModel
 from src.ingestion import DocumentChunk
 
@@ -13,70 +15,44 @@ logger = logging.getLogger(__name__)
 
 
 class VectorStore:
-    """Stocke les vecteurs des chunks et permet une recherche par similarite."""
+    """Stocke les vecteurs des chunks dans un index FAISS persistant sur disque."""
 
-    def __init__(self, embedding_model: EmbeddingModel, backend: str = "faiss"):
-        if backend not in ("faiss", "chroma"):
-            raise ValueError(f"backend non supporte: {backend}")
-
+    def __init__(self, embedding_model: EmbeddingModel, index_dir: str = "data/index"):
         self.embedding_model = embedding_model
-        self.backend = backend
+        self.index_dir = Path(index_dir)
         self._index = None
         self._chunks: List[DocumentChunk] = []
-        self._collection = None
+        self.load_from_disk()
 
-        if backend == "chroma":
-            import chromadb
-            from src.config import VECTORSTORE_SAVE_PATH
-
-            self._client = chromadb.PersistentClient(path=VECTORSTORE_SAVE_PATH)
-            self._collection = self._client.get_or_create_collection("docuchat")
-
-    def index(self, chunks: List[DocumentChunk]) -> None:
-        """Encode et indexe tous les chunks."""
+    def index(self, chunks: List[DocumentChunk], show_progress: bool = True) -> None:
+        """Encode et indexe tous les chunks. Sauvegarde automatiquement sur disque."""
         if not chunks:
             return
 
-        if self.backend == "faiss":
-            self._index_faiss(chunks)
-        else:
-            self._index_chroma(chunks)
+        texts = [c.text for c in chunks]
+        batch_starts = list(range(0, len(texts), EMBEDDING_BATCH_SIZE))
+        if show_progress:
+            batch_starts = tqdm(batch_starts, desc="indexation")
 
-        logger.info("indexation: %d chunk(s) ajoutes (backend=%s)", len(chunks), self.backend)
+        vectors = []
+        for start in batch_starts:
+            vectors.extend(self.embedding_model.embed_texts(texts[start:start + EMBEDDING_BATCH_SIZE]))
 
-    def _index_faiss(self, chunks: List[DocumentChunk]) -> None:
-        vectors = np.array(
-            self.embedding_model.embed_texts([c.text for c in chunks]),
-            dtype="float32",
-        )
+        vectors = np.array(vectors, dtype="float32")
+
         if self._index is None:
             self._index = faiss.IndexFlatIP(vectors.shape[1])
         self._index.add(vectors)
         self._chunks.extend(chunks)
 
-    def _index_chroma(self, chunks: List[DocumentChunk]) -> None:
-        vectors = self.embedding_model.embed_texts([c.text for c in chunks])
-        start = self._collection.count()
-        self._collection.add(
-            ids=[str(start + i) for i in range(len(chunks))],
-            embeddings=vectors,
-            documents=[c.text for c in chunks],
-            metadatas=[c.metadata for c in chunks],
-        )
-        self._chunks.extend(chunks)
+        self.save_to_disk()
+        logger.info("indexation: %d chunk(s) ajoutes, %d au total", len(chunks), self.num_chunks)
 
     def search(self, query: str, k: int = 10) -> List[DocumentChunk]:
         """Retourne les k chunks les plus similaires a la requete."""
-        if self.backend == "faiss":
-            if self._index is None or self._index.ntotal == 0:
-                raise RuntimeError("aucun index disponible, appeler index() avant search()")
-            return self._search_faiss(query, k)
-
-        if self._collection.count() == 0:
+        if self._index is None or self._index.ntotal == 0:
             raise RuntimeError("aucun index disponible, appeler index() avant search()")
-        return self._search_chroma(query, k)
 
-    def _search_faiss(self, query: str, k: int) -> List[DocumentChunk]:
         vector = np.array([self.embedding_model.embed_query(query)], dtype="float32")
         scores, indices = self._index.search(vector, min(k, self._index.ntotal))
 
@@ -90,45 +66,33 @@ class VectorStore:
             results.append(DocumentChunk(text=chunk.text, metadata=metadata))
         return results
 
-    def _search_chroma(self, query: str, k: int) -> List[DocumentChunk]:
-        vector = self.embedding_model.embed_query(query)
-        result = self._collection.query(query_embeddings=[vector], n_results=k)
+    def load_from_disk(self) -> bool:
+        """Charge l'index depuis disque. Retourne True si succes."""
+        index_path = self.index_dir / "faiss.index"
+        chunks_path = self.index_dir / "chunks.pkl"
+        if not index_path.exists() or not chunks_path.exists():
+            return False
 
-        chunks = []
-        for text, metadata, distance in zip(
-            result["documents"][0], result["metadatas"][0], result["distances"][0]
-        ):
-            meta = dict(metadata)
-            meta["score"] = 1 - distance
-            chunks.append(DocumentChunk(text=text, metadata=meta))
-        return chunks
-
-    def save(self, path: str) -> None:
-        """Sauvegarde l'index sur disque (no-op pour Chroma, deja persistant)."""
-        if self.backend != "faiss":
-            return
-
-        Path(path).mkdir(parents=True, exist_ok=True)
-        faiss.write_index(self._index, str(Path(path) / "index.faiss"))
-        with open(Path(path) / "chunks.pkl", "wb") as f:
-            pickle.dump(self._chunks, f)
-        logger.info("index sauvegarde dans %s", path)
-
-    def load(self, path: str) -> None:
-        """Charge un index precedemment sauvegarde (no-op pour Chroma)."""
-        if self.backend != "faiss":
-            return
-
-        self._index = faiss.read_index(str(Path(path) / "index.faiss"))
-        with open(Path(path) / "chunks.pkl", "rb") as f:
+        self._index = faiss.read_index(str(index_path))
+        with open(chunks_path, "rb") as f:
             self._chunks = pickle.load(f)
-        logger.info("index charge depuis %s", path)
 
-    def clear(self) -> None:
-        """Vide le vectorstore."""
-        self._chunks = []
-        if self.backend == "faiss":
-            self._index = None
-        else:
-            self._client.delete_collection(self._collection.name)
-            self._collection = self._client.get_or_create_collection("docuchat")
+        logger.info("index charge depuis %s (%d chunks)", self.index_dir, self.num_chunks)
+        return True
+
+    def save_to_disk(self) -> None:
+        """Sauvegarde l'index FAISS et les chunks sur disque."""
+        self.index_dir.mkdir(parents=True, exist_ok=True)
+        faiss.write_index(self._index, str(self.index_dir / "faiss.index"))
+        with open(self.index_dir / "chunks.pkl", "wb") as f:
+            pickle.dump(self._chunks, f)
+
+    @property
+    def is_loaded(self) -> bool:
+        """True si un index avec au moins un chunk est charge en memoire."""
+        return self._index is not None and self._index.ntotal > 0
+
+    @property
+    def num_chunks(self) -> int:
+        """Nombre de chunks actuellement indexes."""
+        return len(self._chunks)
