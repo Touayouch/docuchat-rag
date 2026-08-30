@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import List
 
 import pymupdf
-from docx import Document
 
 logger = logging.getLogger(__name__)
 
-MIN_PAGE_LENGTH = 20
+MIN_PAGE_LENGTH = 50
 
 
 @dataclass
@@ -19,29 +18,21 @@ class DocumentChunk:
     metadata: dict
 
 
-class DocumentLoader:
-    """Charge un fichier PDF, Word ou TXT et le transforme en DocumentChunk."""
+class PDFLoader:
+    """Charge les PDFs du corpus et les transforme en DocumentChunk, un par page."""
 
-    def load(self, file_path: str) -> List[DocumentChunk]:
-        """Detecte le type de fichier et appelle le bon parser."""
-        suffix = Path(file_path).suffix.lower()
-        if suffix == ".pdf":
-            chunks = self._load_pdf(file_path)
-        elif suffix == ".docx":
-            chunks = self._load_docx(file_path)
-        elif suffix == ".txt":
-            chunks = self._load_txt(file_path)
-        else:
-            raise ValueError(f"format non supporte: {suffix}")
+    def __init__(self, pdf_dir: str = "data/raw"):
+        self.pdf_dir = Path(pdf_dir)
 
-        logger.info("charge %s: %d chunk(s) depuis %s", suffix, len(chunks), file_path)
-        return chunks
-
-    def _load_pdf(self, path: str) -> List[DocumentChunk]:
+    def load_one(self, paper_id: str) -> List[DocumentChunk]:
+        """Parse un PDF, retourne une liste de chunks par page."""
+        path = self.pdf_dir / f"{paper_id}.pdf"
         try:
-            doc = pymupdf.open(path)
+            doc = pymupdf.open(str(path))
         except Exception as exc:
             raise RuntimeError(f"impossible de lire le pdf {path}") from exc
+
+        title = doc.metadata.get("title") or None
 
         chunks = []
         for i, page in enumerate(doc, start=1):
@@ -50,42 +41,29 @@ class DocumentLoader:
                 continue
             chunks.append(DocumentChunk(
                 text=text,
-                metadata={"source": Path(path).name, "page": i, "type": "pdf"},
+                metadata={
+                    "paper_id": paper_id,
+                    "source": f"{paper_id}.pdf",
+                    "page": i,
+                    "title": title,
+                    "categories": [],
+                },
             ))
         doc.close()
         return chunks
 
-    def _load_docx(self, path: str) -> List[DocumentChunk]:
-        try:
-            doc = Document(path)
-        except Exception as exc:
-            raise RuntimeError(f"impossible de lire le docx {path}") from exc
-
-        chunks = []
-        for para in doc.paragraphs:
-            text = self._clean_text(para.text)
-            if not text:
+    def load_all(self, paper_ids: List[str]) -> List[DocumentChunk]:
+        """Charge tous les PDFs. Ignore les fichiers manquants."""
+        all_chunks = []
+        for paper_id in paper_ids:
+            path = self.pdf_dir / f"{paper_id}.pdf"
+            if not path.exists():
+                logger.warning("pdf manquant, ignore: %s", paper_id)
                 continue
-            chunks.append(DocumentChunk(
-                text=text,
-                metadata={"source": Path(path).name, "page": None, "type": "docx"},
-            ))
-        return chunks
+            all_chunks.extend(self.load_one(paper_id))
 
-    def _load_txt(self, path: str) -> List[DocumentChunk]:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = f.read()
-        except OSError as exc:
-            raise RuntimeError(f"impossible de lire le fichier {path}") from exc
-
-        text = self._clean_text(raw)
-        if not text:
-            return []
-        return [DocumentChunk(
-            text=text,
-            metadata={"source": Path(path).name, "page": None, "type": "txt"},
-        )]
+        logger.info("charge %d paper(s): %d chunk(s) au total", len(paper_ids), len(all_chunks))
+        return all_chunks
 
     def _clean_text(self, text: str) -> str:
         text = "".join(c for c in text if c == "\n" or unicodedata.category(c)[0] != "C")
