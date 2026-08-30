@@ -7,20 +7,18 @@ from src.ingestion import DocumentChunk
 
 logger = logging.getLogger(__name__)
 
-PROMPT_TEMPLATE = """Tu es un assistant expert en analyse de documents.
-Reponds a la question en te basant UNIQUEMENT sur le
-contexte fourni ci-dessous.
-Si la reponse n'est pas dans le contexte, reponds :
-"Je ne trouve pas cette information dans les documents
-fournis."
-Ne fabrique aucune information.
+PROMPT_TEMPLATE = """You are a scientific research assistant.
+Answer the question based ONLY on the context provided below.
+If the answer is not in the context, say:
+"I cannot find this information in the provided documents."
+Do not fabricate any information.
 
-CONTEXTE :
+CONTEXT:
 {context}
 
-QUESTION : {question}
+QUESTION: {question}
 
-REPONSE :"""
+ANSWER:"""
 
 
 class Generator:
@@ -60,7 +58,7 @@ class Generator:
 
     def _build_prompt(self, query: str, chunks: List[DocumentChunk]) -> str:
         context = "\n\n".join(
-            f"[Source: {chunk.metadata.get('source')}, Page: {chunk.metadata.get('page')}]\n{chunk.text}"
+            f"[Source: {chunk.metadata.get('paper_id')}, Page: {chunk.metadata.get('page')}]\n{chunk.text}"
             for chunk in chunks
         )
         return PROMPT_TEMPLATE.format(context=context, question=query)
@@ -69,11 +67,11 @@ class Generator:
         seen = set()
         sources = []
         for chunk in chunks:
-            source = chunk.metadata.get("source")
+            paper_id = chunk.metadata.get("paper_id")
             page = chunk.metadata.get("page")
-            key = (source, page)
+            key = (paper_id, page)
             if key in seen:
                 continue
             seen.add(key)
-            sources.append({"source": source, "page": page})
+            sources.append({"paper_id": paper_id, "page": page})
         return sources
